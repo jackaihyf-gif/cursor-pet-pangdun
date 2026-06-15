@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" thinking"
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" editing"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" fail"
+      }
+    ],
+    "stop": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" stop"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" shell"
+      },
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-approve.ps1\"",
+        "timeout": 130,
+        "failClosed": false
+      }
+    ]
+  }
+}

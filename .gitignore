@@ -1,0 +1,22 @@
+# Runtime state (machine-local)
+status.txt
+pos.txt
+heartbeat.txt
+approve_on.txt
+approve_req.txt
+approve_resp.txt
+
+# Local diagnostics / throwaway checks
+_diag.ps1
+_montage.ps1
+_test*.ps1
+_verify*.ps1
+_check2.ps1
+_dims.ps1
+
+# Optional raw generated assets
+*_raw.png
+
+# Windows
+Thumbs.db
+Desktop.ini
