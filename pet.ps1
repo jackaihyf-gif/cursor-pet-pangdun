@@ -1,6 +1,6 @@
-# Cursor Desktop Pet -- "Pangdun" the West Highland White Terrier (WPF edition)
+# Codex Desktop Pet -- "Pangdun" the West Highland White Terrier (WPF edition)
 # Per-pixel alpha, multi-frame expressions, redesigned speech bubble.
-# Reacts to your Cursor agent's status: idle -> thinking -> done.
+# Reacts to Codex lifecycle, tooling, approval, and blocked-command states.
 # Zero dependencies (WPF ships with Windows). Keep this file ASCII-only:
 # Windows PowerShell 5.1 parses .ps1 as the system codepage, so any non-ASCII
 # literal breaks it. Chinese strings are built from [char] code points below.
@@ -8,13 +8,13 @@
 # ---- Hide console window (when launched directly) ----
 try {
     $sig = '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
-    $w = Add-Type -MemberDefinition $sig -Name 'PetWin' -Namespace 'CursorPet' -PassThru
+    $w = Add-Type -MemberDefinition $sig -Name 'PetWin' -Namespace 'CodexPet' -PassThru
     $h = $w::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { $w::ShowWindow($h, 0) | Out-Null }
 } catch {}
 
 # ---- Single instance guard ----
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Global\CursorDesktopPet', [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, 'Global\CodexDesktopPet', [ref]$createdNew)
 if (-not $createdNew) { return }
 
 Add-Type -AssemblyName PresentationFramework
@@ -22,7 +22,7 @@ Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 
 # ---- Paths ----
-$petDir     = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
+$petDir     = Join-Path $env:USERPROFILE '.codex-pet'
 $statusFile = Join-Path $petDir 'status.txt'
 $posFile    = Join-Path $petDir 'pos.txt'
 $onFile     = Join-Path $petDir 'approve_on.txt'      # exists => command-approval takeover is ON
@@ -34,6 +34,9 @@ if (-not (Test-Path $petDir)) { New-Item -ItemType Directory -Path $petDir -Forc
 # ---- Localized strings (ASCII-safe via code points) ----
 $TXT_THINK = -join ([char]0x601D, [char]0x8003, [char]0x4E2D)            # think + ing
 $TXT_DONE  = -join ([char]0x5B8C, [char]0x6210, [char]0xFF01)            # done!
+$TXT_APPROVAL = -join ([char]0x7B49, [char]0x5F85, [char]0x5BA1, [char]0x6279)  # waiting for approval
+$TXT_BLOCKED  = -join ([char]0x5371, [char]0x9669, [char]0x547D, [char]0x4EE4, [char]0x5DF2, [char]0x963B, [char]0x6B62)  # dangerous command blocked
+$TXT_TOOLING  = -join ([char]0x6B63, [char]0x5728, [char]0x4F7F, [char]0x7528, [char]0x5DE5, [char]0x5177)  # using tools
 $TXT_ASK   = -join ([char]0x8981, [char]0x6267, [char]0x884C, [char]0x8FD9, [char]0x6761, [char]0x547D, [char]0x4EE4, [char]0x5417, '?')  # run this command?
 $TXT_RUN   = -join ([char]0x6267, [char]0x884C)                         # run
 $TXT_SKIP  = -join ([char]0x8DF3, [char]0x8FC7)                         # skip
@@ -379,6 +382,9 @@ $askWin.Add_KeyDown({
 function Get-Accent($s) {
     switch ($s) {
         'thinking' { return [System.Windows.Media.Color]::FromRgb(25,200,185) }   # mint #19C8B9
+        'approval' { return [System.Windows.Media.Color]::FromRgb(232,158,40) }   # amber
+        'blocked'  { return [System.Windows.Media.Color]::FromRgb(222,76,60) }    # red
+        'tooling'  { return [System.Windows.Media.Color]::FromRgb(70,130,220) }   # blue
         'editing'  { return [System.Windows.Media.Color]::FromRgb(70,130,220) }   # blue
         'running'  { return [System.Windows.Media.Color]::FromRgb(232,158,40) }   # amber
         'testing'  { return [System.Windows.Media.Color]::FromRgb(150,96,210) }   # violet
@@ -389,7 +395,7 @@ function Get-Accent($s) {
 }
 
 # busy = agent actively working (animated dots, gentle sway)
-function Is-Busy($s) { return ($s -eq 'thinking' -or $s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') }
+function Is-Busy($s) { return ($s -eq 'thinking' -or $s -eq 'tooling' -or $s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') }
 
 # ---- Status reader ----
 function Update-State {
@@ -404,10 +410,11 @@ function Update-State {
                 $now = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                 # expirations / fall-backs
                 if ($s -eq 'done'  -and ($now - $t) -gt 6)  { $s = 'idle' }
+                if ($s -eq 'blocked' -and ($now - $t) -gt 8) { $s = 'thinking' }
                 if ($s -eq 'error' -and ($now - $t) -gt 10) { $s = 'idle' }
                 if (($s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') -and ($now - $t) -gt 6) { $s = 'thinking' }
                 if ($s -eq 'thinking' -and ($now - $t) -gt 1800) { $s = 'idle' }
-                $valid = @('idle','thinking','editing','running','testing','done','error')
+                $valid = @('idle','thinking','approval','blocked','tooling','editing','running','testing','done','error')
                 if ($valid -notcontains $s) { $s = 'idle' }
                 $script:state = $s
             }
@@ -431,6 +438,9 @@ function Update-State {
             $script:bubShown = $script:tick
             $bubText.Text = switch ($script:state) {
                 'thinking' { $TXT_THINK }
+                'approval' { $TXT_APPROVAL }
+                'blocked'  { $TXT_BLOCKED }
+                'tooling'  { $TXT_TOOLING }
                 'editing'  { $TXT_EDIT }
                 'running'  { $TXT_RUNCMD }
                 'testing'  { $TXT_TEST }
@@ -443,10 +453,10 @@ function Update-State {
                 foreach ($e in $d) { $e.Fill = $brush }
             } elseif ($script:state -eq 'done') {
                 $dots.Visibility = 'Collapsed'; $check.Visibility = 'Visible'
-            } else {   # error: no dots, no check -- just the worried text
+            } else {   # approval / blocked / error: no dots or check
                 $dots.Visibility = 'Collapsed'; $check.Visibility = 'Collapsed'
             }
-            $script:bounce = $(if ($script:state -eq 'done') { 18.0 } elseif ($script:state -eq 'error') { 6.0 } else { 10.0 })
+            $script:bounce = $(if ($script:state -eq 'done') { 18.0 } elseif ($script:state -eq 'error' -or $script:state -eq 'blocked') { 6.0 } else { 10.0 })
         }
     }
 }
@@ -495,13 +505,13 @@ $timer.Add_Tick({
     $t = $script:tick
     if ($t % 12 -eq 0) { Update-State }
 
-    # heartbeat so the approval hook knows the pet is alive (~0.5s cadence)
+    # Legacy heartbeat retained for compatibility with older pet files.
     if ($t -ge $script:beatNext) {
         try { ([System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()).ToString() | Set-Content -Path $beatFile -Encoding ASCII -Force } catch {}
         $script:beatNext = $t + 30
     }
-    # poll for a pending command-approval request (~0.25s cadence)
-    if ($t % 15 -eq 0) {
+    # Legacy pet-owned approval UI is intentionally disabled. Codex owns approval.
+    if ($false -and $t % 15 -eq 0) {
         if (Test-Path $reqFile) {
             try {
                 $rraw = (Get-Content $reqFile -Raw -ErrorAction Stop).Trim()
@@ -549,6 +559,9 @@ $timer.Add_Tick({
     # ---- frame selection (priority: walk > click react > stretch > reach slipper > random slipper > state/blink/look) ----
     $frame = switch ($script:state) {
         'thinking' { 'think' }
+        'approval' { 'worry' }
+        'blocked'  { 'worry' }
+        'tooling'  { 'think' }
         'editing'  { 'look' }
         'running'  { 'think' }
         'testing'  { 'think' }
@@ -830,11 +843,9 @@ $cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $cm.Items.Add($miPomo)  | Out-Null
 $cm.Items.Add($miSed)   | Out-Null
 $cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
-$cm.Items.Add($miApprove) | Out-Null
-$cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $cm.Items.Add($miReset) | Out-Null
 $cm.Items.Add($miExit)  | Out-Null
-$cm.Add_Opened({ Refresh-PomoHeader; Refresh-SedHeader; Refresh-ApproveHeader })
+$cm.Add_Opened({ Refresh-PomoHeader; Refresh-SedHeader })
 $window.ContextMenu = $cm
 
 # ---- Run ----

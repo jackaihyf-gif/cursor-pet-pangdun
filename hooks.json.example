@@ -1,34 +1,69 @@
 {
-  "version": 1,
   "hooks": {
-    "beforeSubmitPrompt": [
+    "SessionStart": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" thinking"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-status.ps1') idle\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
-    "afterFileEdit": [
+    "UserPromptSubmit": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" editing"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-status.ps1') thinking\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
-    "postToolUseFailure": [
+    "PreToolUse": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" fail"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-pre-tool-use.ps1')\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
-    "stop": [
+    "PermissionRequest": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" stop"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-permission-request.ps1')\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
-    "beforeShellExecution": [
+    "PostToolUse": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-status.ps1\" shell"
-      },
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-status.ps1') thinking\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
       {
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"hooks/cursor-pet-approve.ps1\"",
-        "timeout": 130,
-        "failClosed": false
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& (Join-Path $env:USERPROFILE '.codex\\hooks\\codex-pet-status.ps1') done\"",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }
