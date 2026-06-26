@@ -1,8 +1,8 @@
 # Normalize worry_raw.png to align with idle (pangdun.png): scale content to idle
 # height, place bottom-center at idle's baseline on an 820x1080 canvas.
 Add-Type -AssemblyName System.Drawing
-$petDir = $PSScriptRoot
-$assets = Join-Path $PSScriptRoot 'assets'
+$petDir = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
+$assets = 'C:\Users\18620\.cursor\projects\d-Cursor-projects\assets'
 
 $code = @'
 using System;

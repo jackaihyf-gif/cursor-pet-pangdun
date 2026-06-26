@@ -1,4 +1,7 @@
-# Runtime state (machine-local)
+.agents/
+.reasonix/
+
+# Runtime state
 status.txt
 pos.txt
 heartbeat.txt
@@ -6,16 +9,10 @@ approve_on.txt
 approve_req.txt
 approve_resp.txt
 
-# Local diagnostics / throwaway checks
-_diag.ps1
-_montage.ps1
-_test*.ps1
-_verify*.ps1
-_check2.ps1
-_dims.ps1
-
-# Optional raw generated assets
-*_raw.png
+# Local generated references
+pangdun_v*_sheet_raw.png
+pangdun_v*_preview.jpg
+pangdun_toy_recover1.png
 
 # Windows
 Thumbs.db

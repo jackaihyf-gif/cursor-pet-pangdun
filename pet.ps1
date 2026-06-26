@@ -1,6 +1,6 @@
-# Cursor Desktop Pet -- "Pangdun" the West Highland White Terrier (WPF edition)
+# Codex Desktop Pet -- "Pangdun" the West Highland White Terrier (WPF edition)
 # Per-pixel alpha, multi-frame expressions, redesigned speech bubble.
-# Reacts to your Cursor agent's status: idle -> thinking -> done.
+# Reacts to Codex lifecycle, tooling, approval, and blocked-command states.
 # Zero dependencies (WPF ships with Windows). Keep this file ASCII-only:
 # Windows PowerShell 5.1 parses .ps1 as the system codepage, so any non-ASCII
 # literal breaks it. Chinese strings are built from [char] code points below.
@@ -8,32 +8,37 @@
 # ---- Hide console window (when launched directly) ----
 try {
     $sig = '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
-    $w = Add-Type -MemberDefinition $sig -Name 'PetWin' -Namespace 'CursorPet' -PassThru
+    $w = Add-Type -MemberDefinition $sig -Name 'PetWin' -Namespace 'CodexPet' -PassThru
     $h = $w::GetConsoleWindow(); if ($h -ne [IntPtr]::Zero) { $w::ShowWindow($h, 0) | Out-Null }
 } catch {}
 
 # ---- Single instance guard ----
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Global\CursorDesktopPet', [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, 'Global\CodexDesktopPet', [ref]$createdNew)
 if (-not $createdNew) { return }
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
 
 # ---- Paths ----
-$petDir     = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
+$petDir     = Join-Path $env:USERPROFILE '.codex-pet'
 $statusFile = Join-Path $petDir 'status.txt'
 $posFile    = Join-Path $petDir 'pos.txt'
 $onFile     = Join-Path $petDir 'approve_on.txt'      # exists => command-approval takeover is ON
 $reqFile    = Join-Path $petDir 'approve_req.txt'     # hook -> pet : "id|unixtime|command"
 $respFile   = Join-Path $petDir 'approve_resp.txt'    # pet -> hook : "id|allow|deny"
 $beatFile   = Join-Path $petDir 'heartbeat.txt'       # pet -> hook : liveness unixtime
+$themeFile  = Join-Path $petDir 'slipper_theme.txt'
 if (-not (Test-Path $petDir)) { New-Item -ItemType Directory -Path $petDir -Force | Out-Null }
 
 # ---- Localized strings (ASCII-safe via code points) ----
 $TXT_THINK = -join ([char]0x601D, [char]0x8003, [char]0x4E2D)            # think + ing
 $TXT_DONE  = -join ([char]0x5B8C, [char]0x6210, [char]0xFF01)            # done!
+$TXT_APPROVAL = -join ([char]0x7B49, [char]0x5F85, [char]0x5BA1, [char]0x6279)  # waiting for approval
+$TXT_BLOCKED  = -join ([char]0x5371, [char]0x9669, [char]0x547D, [char]0x4EE4, [char]0x5DF2, [char]0x963B, [char]0x6B62)  # dangerous command blocked
+$TXT_TOOLING  = -join ([char]0x6B63, [char]0x5728, [char]0x4F7F, [char]0x7528, [char]0x5DE5, [char]0x5177)  # using tools
 $TXT_ASK   = -join ([char]0x8981, [char]0x6267, [char]0x884C, [char]0x8FD9, [char]0x6761, [char]0x547D, [char]0x4EE4, [char]0x5417, '?')  # run this command?
 $TXT_RUN   = -join ([char]0x6267, [char]0x884C)                         # run
 $TXT_SKIP  = -join ([char]0x8DF3, [char]0x8FC7)                         # skip
@@ -57,6 +62,7 @@ $script:state       = 'idle'
 $script:prevState   = 'idle'
 $script:bounce      = 0.0
 $script:curFrame    = 'idle'
+$script:curAnimName = 'idle'
 $script:blinkUntil  = 0
 $script:nextBlink   = 100
 $script:lookUntil   = 0
@@ -73,6 +79,25 @@ $script:walkPhase    = 0
 $script:askId        = ''
 $script:askActive    = $false
 $script:beatNext     = 0
+$script:reactionName = ''
+$script:reactionUntil = 0
+$script:reactionZone = ''
+$script:petDragging  = $false
+$script:petDragStartTick = 0
+$script:dragReleaseUntil = 0
+$script:clickCount   = 0
+$script:lastClickTick = -999
+$script:lastMouseScreenX = [double][System.Windows.Forms.Cursor]::Position.X
+$script:lastMouseScreenY = [double][System.Windows.Forms.Cursor]::Position.Y
+$script:lastMouseMoveSec = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$script:sleepStage = ''
+$script:sleepUntil = 0
+$script:sleepStartedSec = 0
+$script:idleSleepDelaySec = 60
+$script:eyeLeanX = 0.0
+$script:eyeLeanY = 0.0
+$script:bodyLeanX = 0.0
+$script:bodyLeanY = 0.0
 # pomodoro / idle-stretch reminder
 $script:sedOn        = $true
 $script:sedNextSec   = ([System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) + 2700   # 45 min
@@ -86,13 +111,26 @@ $script:reachYThresh = 148.0   # slipper Margin.Top must be above this (smaller 
 $script:reachStepTicks = 7     # ~8.5 step changes/sec at 17ms tick -> ~2.8 cycles/sec for 3 frames
 $script:reachCount    = 0    # how many consecutive reachN.png loaded (0..3)
 $script:reachUseSeq  = $false
+$script:catchStepTicks = 9
+$script:catchCount   = 0
+$script:catchStart   = 0
+$script:catchUntil   = 0
+$script:toyCarryUntil = 0
+$script:toyReturnUntil = 0
+$script:toyMissUntil = 0
+$script:toyCarryStart = 0
+$script:toyReturnStart = 0
+$script:toyMissStart = 0
 $script:slipDragging = $false
 $script:slipGrabX    = 0.0
 $script:slipGrabY    = 0.0
 $script:slipHomeL    = 122.0
 $script:slipHomeT    = 200.0
+$script:slipHomeW    = 72.0
+$script:slipHomeH    = 32.0
 $script:reachSlip    = $false
 $script:reachAmt     = 0.0
+$script:slipperTheme = 'winter'
 
 # ---- XAML ----
 [xml]$xaml = @'
@@ -240,38 +278,216 @@ function Load-Img($file) {
         return $bmp
     } catch { return $null }
 }
+
+function Load-Sequence($prefix, $maxFrames, $fallbackImage) {
+    $frames = @()
+    for ($i = 1; $i -le $maxFrames; $i++) {
+        $im = Load-Img ("pangdun_{0}{1}.png" -f $prefix, $i)
+        if ($im) { $frames += $im } else { break }
+    }
+    if ($frames.Count -eq 0 -and $fallbackImage) { $frames = @($fallbackImage) }
+    return ,$frames
+}
+
+function Load-AnimationFrames($prefix, $singleFile, $maxFrames, $fallbackImage) {
+    $frames = Load-Sequence $prefix $maxFrames $null
+    if ($frames.Count -gt 0) { return ,$frames }
+    $single = Load-Img $singleFile
+    if ($single) { return ,@($single) }
+    if ($fallbackImage) { return ,@($fallbackImage) }
+    return ,@()
+}
+
+function Register-Animation($name, $frames, $ticksPerFrame, $fallbackName) {
+    if ($null -eq $frames -or $frames.Count -eq 0) { return }
+    $script:animations[$name] = [pscustomobject]@{
+        Name = $name
+        Frames = @($frames)
+        TicksPerFrame = $(if ($ticksPerFrame -gt 0) { [int]$ticksPerFrame } else { 8 })
+        Fallback = $fallbackName
+    }
+}
+
+function Get-Animation($name) {
+    if ($script:animations.ContainsKey($name)) { return $script:animations[$name] }
+    return $null
+}
+
+function Resolve-Animation($name) {
+    $seen = @{}
+    $cur = $name
+    while ($cur) {
+        if ($seen.ContainsKey($cur)) { break }
+        $seen[$cur] = $true
+        $anim = Get-Animation $cur
+        if ($anim) { return $anim }
+        if ($script:animationFallbacks.ContainsKey($cur)) { $cur = $script:animationFallbacks[$cur] } else { $cur = $null }
+    }
+    return $null
+}
+
+function Get-AnimationFrameName($name, $tick) {
+    $anim = Resolve-Animation $name
+    if (-not $anim) { return $null }
+    $frameCount = @($anim.Frames).Count
+    if ($frameCount -le 1) { return $anim.Name }
+    $idx = ([int][math]::Floor($tick / $anim.TicksPerFrame)) % $frameCount
+    return ('{0}#{1}' -f $anim.Name, $idx)
+}
+
+function Get-AnimationImage($name, $tick) {
+    $anim = Resolve-Animation $name
+    if (-not $anim) { return $null }
+    $frames = @($anim.Frames)
+    if ($frames.Count -le 1) { return $frames[0] }
+    $idx = ([int][math]::Floor($tick / $anim.TicksPerFrame)) % $frames.Count
+    return $frames[$idx]
+}
+
+function Show-Animation($name, $tick) {
+    $img = Get-AnimationImage $name $tick
+    if (-not $img) { return }
+    $frameName = Get-AnimationFrameName $name $tick
+    $script:curAnimName = $name
+    if ($frameName -ne $script:curFrame) {
+        $petLow.Source = $img
+        $script:curFrame = $frameName
+    }
+    if ($petHigh.Opacity -ne 0.0) { $petHigh.Opacity = 0.0 }
+}
+
 $base = Load-Img 'pangdun.png'
-$images = @{ idle = $base }
-$frameFiles = [ordered]@{
-    blink = 'pangdun_blink.png'; look = 'pangdun_look.png'; think = 'pangdun_think.png'
-    happy = 'pangdun_happy.png'; hold = 'pangdun_hold.png'; worry = 'pangdun_worry.png'
+$script:animations = @{}
+$script:animationFallbacks = @{
+    edit = 'look'
+    run = 'think'
+    test = 'think'
+    drag = 'look'
+    yawn = 'look'
+    doze = 'blink'
+    sleep = 'blink'
+    wake = 'happy'
+    pethappy = 'happy'
+    petannoyed = 'worry'
+    toymiss = 'worry'
+    toycarry = 'hold'
+    hold = 'happy'
+    catch = 'happy'
+    reach = 'look'
 }
-foreach ($k in $frameFiles.Keys) {
-    $im = Load-Img $frameFiles[$k]; if (-not $im) { $im = $base }
-    $images[$k] = $im
+$script:animationPrefixes = @{
+    pethappy = 'pet_happy'
+    petannoyed = 'pet_annoyed'
+    toymiss = 'toy_miss'
+    toycarry = 'toy_carry'
 }
-# load however many walk frames exist (pangdun_walk1.png, walk2, ...)
-$script:walkCount = 0
-for ($i = 1; $i -le 12; $i++) {
-    $im = Load-Img ("pangdun_walk{0}.png" -f $i)
-    if ($im) { $images["walk$i"] = $im; $script:walkCount = $i } else { break }
+
+$coreSingles = [ordered]@{
+    idle = 'pangdun.png'
+    blink = 'pangdun_blink.png'
+    look = 'pangdun_look.png'
+    think = 'pangdun_think.png'
+    happy = 'pangdun_happy.png'
+    worry = 'pangdun_worry.png'
+    edit = 'pangdun_edit.png'
+    run = 'pangdun_run.png'
+    test = 'pangdun_test.png'
+    drag = 'pangdun_drag.png'
+    yawn = 'pangdun_yawn.png'
+    doze = 'pangdun_doze.png'
+    sleep = 'pangdun_sleep.png'
+    wake = 'pangdun_wake.png'
+    pethappy = 'pangdun_pet_happy.png'
+    petannoyed = 'pangdun_pet_annoyed.png'
+    toymiss = 'pangdun_toy_miss.png'
+    toycarry = 'pangdun_toy_carry.png'
 }
-if ($script:walkCount -eq 0) { $images['walk1'] = $base; $script:walkCount = 1 }
-# 3-frame "reach for slipper" cycle (optional assets); missing -> fall back to look when reachSlip
-for ($i = 1; $i -le 3; $i++) {
-    $im = Load-Img ("pangdun_reach{0}.png" -f $i)
-    if ($im) { $images["reach$i"] = $im; $script:reachCount = $i } else { break }
+foreach ($k in $coreSingles.Keys) {
+    $fallback = if ($script:animationFallbacks.ContainsKey($k)) { $script:animationFallbacks[$k] } else { 'idle' }
+    $fallbackImage = if ($script:animations.ContainsKey($fallback)) { $script:animations[$fallback].Frames[0] } else { $base }
+    $maxFrames = switch ($k) {
+        'drag' { 3 }
+        'yawn' { 3 }
+        'doze' { 2 }
+        'sleep' { 2 }
+        'wake' { 3 }
+        'pethappy' { 3 }
+        'petannoyed' { 3 }
+        'toymiss' { 3 }
+        'toycarry' { 5 }
+        default { 1 }
+    }
+    $ticks = switch ($k) {
+        'drag' { 7 }
+        'yawn' { 10 }
+        'doze' { 16 }
+        'sleep' { 28 }
+        'wake' { 6 }
+        'pethappy' { 6 }
+        'petannoyed' { 7 }
+        'toymiss' { 8 }
+        'toycarry' { 10 }
+        default { 8 }
+    }
+    $prefix = if ($script:animationPrefixes.ContainsKey($k)) { $script:animationPrefixes[$k] } else { $k }
+    $frames = Load-AnimationFrames $prefix $coreSingles[$k] $maxFrames $fallbackImage
+    Register-Animation $k $frames $ticks $fallback
 }
-$script:reachUseSeq = ($script:reachCount -ge 1)
-$petLow.Source = $images['idle']
-$slipBmp = Load-Img 'pangdun_slipper.png'
-if ($slipBmp) {
+
+$walkFrames = Load-Sequence 'walk' 12 $script:animations['idle'].Frames[0]
+$script:walkCount = $walkFrames.Count
+Register-Animation 'walk' $walkFrames 2 'idle'
+$reachFrames = Load-Sequence 'reach' 3 $script:animations['look'].Frames[0]
+$script:reachCount = $reachFrames.Count
+$script:reachUseSeq = ($script:reachCount -gt 1 -or (Test-Path (Join-Path $petDir 'pangdun_reach1.png')))
+Register-Animation 'reach' $reachFrames $script:reachStepTicks 'look'
+$catchFrames = Load-Sequence 'catch' 2 $script:animations['happy'].Frames[0]
+$script:catchCount = $catchFrames.Count
+Register-Animation 'catch' $catchFrames $script:catchStepTicks 'happy'
+$petLow.Source = $script:animations['idle'].Frames[0]
+
+$script:slipperThemes = [ordered]@{
+    winter = @{ Label = 'Winter plush';  Slipper = 'pangdun_slipper.png';        Hold = 'pangdun_hold.png' }
+    summer = @{ Label = 'Summer yellow'; Slipper = 'pangdun_slipper_summer.png'; Hold = 'pangdun_hold_summer.png' }
+}
+
+function Get-SlipperTheme {
+    try {
+        if (Test-Path $themeFile) {
+            $name = (Get-Content $themeFile -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
+            if ($script:slipperThemes.Contains($name)) { return $name }
+        }
+    } catch {}
+    return 'winter'
+}
+
+function Apply-SlipperTheme($name, $save) {
+    if (-not $script:slipperThemes.Contains($name)) { $name = 'winter' }
+    $cfg = $script:slipperThemes[$name]
+    $slipBmp = Load-Img $cfg.Slipper
+    $holdBmp = Load-Img $cfg.Hold
+    if (-not $slipBmp -or -not $holdBmp) {
+        $name = 'winter'
+        $cfg = $script:slipperThemes[$name]
+        $slipBmp = Load-Img $cfg.Slipper
+        $holdBmp = Load-Img $cfg.Hold
+    }
+    if (-not $holdBmp) { $holdBmp = $base }
+    $script:slipperTheme = $name
+    Register-Animation 'hold' @($holdBmp) 8 'happy'
     $slipImg.Source = $slipBmp
     $slipImg.Visibility = 'Visible'
-} else {
-    $slipImg.Source = $null
-    $slipImg.Visibility = 'Visible'
+    $slipImg.Width = $script:slipHomeW
+    $slipImg.Height = $script:slipHomeH
+    [System.Windows.Controls.Panel]::SetZIndex($slipImg, 80)
+    $slipImg.Margin = New-Object System.Windows.Thickness($script:slipHomeL, $script:slipHomeT, 0, 0)
+    $script:slipperUntil = 0
+    if ($script:curFrame -like 'hold*') { $script:curFrame = '' }
+    if ($save) {
+        try { $name | Set-Content -Path $themeFile -Encoding ASCII -Force } catch {}
+    }
 }
+Apply-SlipperTheme (Get-SlipperTheme) $false
 
 function Slip-NearHome {
     $m = $slipImg.Margin
@@ -379,6 +595,9 @@ $askWin.Add_KeyDown({
 function Get-Accent($s) {
     switch ($s) {
         'thinking' { return [System.Windows.Media.Color]::FromRgb(25,200,185) }   # mint #19C8B9
+        'approval' { return [System.Windows.Media.Color]::FromRgb(232,158,40) }   # amber
+        'blocked'  { return [System.Windows.Media.Color]::FromRgb(222,76,60) }    # red
+        'tooling'  { return [System.Windows.Media.Color]::FromRgb(70,130,220) }   # blue
         'editing'  { return [System.Windows.Media.Color]::FromRgb(70,130,220) }   # blue
         'running'  { return [System.Windows.Media.Color]::FromRgb(232,158,40) }   # amber
         'testing'  { return [System.Windows.Media.Color]::FromRgb(150,96,210) }   # violet
@@ -389,7 +608,60 @@ function Get-Accent($s) {
 }
 
 # busy = agent actively working (animated dots, gentle sway)
-function Is-Busy($s) { return ($s -eq 'thinking' -or $s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') }
+function Is-Busy($s) { return ($s -eq 'thinking' -or $s -eq 'tooling' -or $s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') }
+
+function Is-CalmIdle {
+    return ($script:state -eq 'idle' -and -not $script:walking -and -not $script:slipDragging -and -not $script:petDragging -and -not $script:reactionName -and -not $script:sleepStage)
+}
+
+function Start-Reaction($name, $durationTicks, $zone) {
+    $script:reactionName = $name
+    $script:reactionUntil = $script:tick + $durationTicks
+    $script:reactUntil = $script:reactionUntil
+    $script:reactionZone = $zone
+    if ($script:bounce -lt 7.0) { $script:bounce = 7.0 }
+}
+
+function Start-SleepStage($name, $durationTicks) {
+    $script:sleepStage = $name
+    $script:sleepUntil = $script:tick + $durationTicks
+    if ($name -eq 'sleep') { $script:sleepStartedSec = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+}
+
+function Wake-FromSleep {
+    if (-not $script:sleepStage) { return }
+    $script:sleepStage = ''
+    $script:sleepUntil = 0
+    $script:sleepStartedSec = 0
+    Start-Reaction 'wake' 85 'wake'
+}
+
+function Get-HitZone($pt) {
+    $x = [double]$pt.X
+    $y = [double]$pt.Y
+    if ($y -lt 88) { return 'head' }
+    if ($y -lt 136 -and $x -gt 56 -and $x -lt 148) { return 'face' }
+    return 'body'
+}
+
+function Trigger-React($zone) {
+    if (-not $zone) { $zone = 'body' }
+    $since = $script:tick - $script:lastClickTick
+    if ($since -le 48) { $script:clickCount++ } else { $script:clickCount = 1 }
+    $script:lastClickTick = $script:tick
+    if ($script:sleepStage) { Wake-FromSleep; return }
+    switch ($zone) {
+        'head' { Start-Reaction 'pethappy' 72 $zone }
+        'face' { Start-Reaction 'look' 56 $zone }
+        default {
+            if ($script:clickCount -ge 4) {
+                Start-Reaction 'petannoyed' 96 $zone
+            } else {
+                Start-Reaction 'pethappy' 64 $zone
+            }
+        }
+    }
+}
 
 # ---- Status reader ----
 function Update-State {
@@ -404,10 +676,11 @@ function Update-State {
                 $now = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                 # expirations / fall-backs
                 if ($s -eq 'done'  -and ($now - $t) -gt 6)  { $s = 'idle' }
+                if ($s -eq 'blocked' -and ($now - $t) -gt 8) { $s = 'thinking' }
                 if ($s -eq 'error' -and ($now - $t) -gt 10) { $s = 'idle' }
                 if (($s -eq 'editing' -or $s -eq 'running' -or $s -eq 'testing') -and ($now - $t) -gt 6) { $s = 'thinking' }
                 if ($s -eq 'thinking' -and ($now - $t) -gt 1800) { $s = 'idle' }
-                $valid = @('idle','thinking','editing','running','testing','done','error')
+                $valid = @('idle','thinking','approval','blocked','tooling','editing','running','testing','done','error')
                 if ($valid -notcontains $s) { $s = 'idle' }
                 $script:state = $s
             }
@@ -418,6 +691,7 @@ function Update-State {
         $script:prevState = $script:state
         # a real agent state change cancels any pending reminder bubble
         if ($script:state -ne 'idle') { $script:remindKind = '' }
+        if ($script:state -ne 'idle' -and $script:sleepStage) { Wake-FromSleep }
         $acc   = Get-Accent $script:state
         $brush = New-Object System.Windows.Media.SolidColorBrush $acc
         $glow.Fill = $brush
@@ -431,6 +705,9 @@ function Update-State {
             $script:bubShown = $script:tick
             $bubText.Text = switch ($script:state) {
                 'thinking' { $TXT_THINK }
+                'approval' { $TXT_APPROVAL }
+                'blocked'  { $TXT_BLOCKED }
+                'tooling'  { $TXT_TOOLING }
                 'editing'  { $TXT_EDIT }
                 'running'  { $TXT_RUNCMD }
                 'testing'  { $TXT_TEST }
@@ -443,10 +720,10 @@ function Update-State {
                 foreach ($e in $d) { $e.Fill = $brush }
             } elseif ($script:state -eq 'done') {
                 $dots.Visibility = 'Collapsed'; $check.Visibility = 'Visible'
-            } else {   # error: no dots, no check -- just the worried text
+            } else {   # approval / blocked / error: no dots or check
                 $dots.Visibility = 'Collapsed'; $check.Visibility = 'Collapsed'
             }
-            $script:bounce = $(if ($script:state -eq 'done') { 18.0 } elseif ($script:state -eq 'error') { 6.0 } else { 10.0 })
+            $script:bounce = $(if ($script:state -eq 'done') { 18.0 } elseif ($script:state -eq 'error' -or $script:state -eq 'blocked') { 6.0 } else { 10.0 })
         }
     }
 }
@@ -480,12 +757,6 @@ function Start-Walk {
     $script:walking = $true
 }
 
-# ---- Click reaction: just an open-mouth happy face + tiny hop ----
-function Trigger-React {
-    $script:reactUntil = $script:tick + 56
-    if ($script:bounce -lt 8.0) { $script:bounce = 8.0 }
-}
-
 # ---- Animation timer ----
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(17)   # ~59fps for smoother glide / bob
@@ -495,13 +766,41 @@ $timer.Add_Tick({
     $t = $script:tick
     if ($t % 12 -eq 0) { Update-State }
 
-    # heartbeat so the approval hook knows the pet is alive (~0.5s cadence)
+    # Legacy heartbeat retained for compatibility with older pet files.
     if ($t -ge $script:beatNext) {
         try { ([System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()).ToString() | Set-Content -Path $beatFile -Encoding ASCII -Force } catch {}
         $script:beatNext = $t + 30
     }
-    # poll for a pending command-approval request (~0.25s cadence)
-    if ($t % 15 -eq 0) {
+
+    try {
+        $cursor = [System.Windows.Forms.Cursor]::Position
+        $cx = [double]$cursor.X
+        $cy = [double]$cursor.Y
+        if ([math]::Abs($cx - $script:lastMouseScreenX) -gt 1.0 -or [math]::Abs($cy - $script:lastMouseScreenY) -gt 1.0) {
+            $script:lastMouseScreenX = $cx
+            $script:lastMouseScreenY = $cy
+            $script:lastMouseMoveSec = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            if ($script:sleepStage -eq 'sleep' -or $script:sleepStage -eq 'doze' -or $script:sleepStage -eq 'yawn') {
+                Wake-FromSleep
+            }
+        }
+    } catch {}
+
+    if ($script:reactionName -and $t -ge $script:reactionUntil) {
+        $script:reactionName = ''
+        $script:reactionUntil = 0
+        $script:reactionZone = ''
+    }
+    if ($script:sleepStage -and $t -ge $script:sleepUntil) {
+        switch ($script:sleepStage) {
+            'yawn' { Start-SleepStage 'doze' 120 }
+            'doze' { Start-SleepStage 'sleep' 864000 }
+            'sleep' { $script:sleepUntil = $t + 864000 }
+            'wake' { $script:sleepStage = ''; $script:sleepUntil = 0 }
+        }
+    }
+    # Legacy pet-owned approval UI is intentionally disabled. Codex owns approval.
+    if ($false -and $t % 15 -eq 0) {
         if (Test-Path $reqFile) {
             try {
                 $rraw = (Get-Content $reqFile -Raw -ErrorAction Stop).Trim()
@@ -531,8 +830,14 @@ $timer.Add_Tick({
     $blinking = $t -lt $script:blinkUntil
     if ($script:state -eq 'idle' -and $t -ge $script:nextLook) { $script:lookUntil = $t + 120; $script:nextLook = $t + (Get-Random -Minimum 600 -Maximum 1120) }
     $looking = ($script:state -eq 'idle' -and $t -lt $script:lookUntil)
+
+    $nowSec = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ((Is-CalmIdle) -and -not $script:sleepStage -and (($nowSec - $script:lastMouseMoveSec) -ge $script:idleSleepDelaySec)) {
+        Start-SleepStage 'yawn' 96
+    }
+
     # schedule a random slipper-carry while idle (only when toy is at home and not in use)
-    if ($script:state -eq 'idle' -and -not $script:walking -and -not $script:slipDragging -and (Slip-NearHome) -and $t -ge $script:reactUntil -and $t -ge $script:nextSlipper) {
+    if ($script:state -eq 'idle' -and -not $script:walking -and -not $script:slipDragging -and -not $script:reactionName -and (Slip-NearHome) -and $t -ge $script:nextSlipper) {
         $script:slipperUntil = $t + 240
         $script:nextSlipper  = $t + (Get-Random -Minimum 1120 -Maximum 2480)
     }
@@ -541,55 +846,86 @@ $timer.Add_Tick({
     $sm = $slipImg.Margin
     $smTop = [double]$sm.Top
     $liftHigh = $smTop -lt $script:reachYThresh
-    $script:reachSlip = ($script:state -eq 'idle' -and -not $script:walking -and $t -ge $script:reactUntil) -and (
+    $script:reachSlip = ($script:state -eq 'idle' -and -not $script:walking -and -not $script:sleepStage) -and (
         ($script:slipDragging -and $liftHigh) -or ((-not (Slip-NearHome)) -and $liftHigh))
     $script:reachAmt = 0.0
     if ($script:reachSlip) { $script:reachAmt = [math]::Min(28.0, [math]::Max(0.0, ($script:reachYThresh - $smTop) * 0.42)) }
 
-    # ---- frame selection (priority: walk > click react > stretch > reach slipper > random slipper > state/blink/look) ----
-    $frame = switch ($script:state) {
+    if (-not $script:slipDragging) {
+        $slipImg.Width = $script:slipHomeW
+        $slipImg.Height = $script:slipHomeH
+        [System.Windows.Controls.Panel]::SetZIndex($slipImg, 80)
+        if ($script:toyCarryUntil -gt 0 -and $t -lt $script:toyCarryUntil) {
+            $slipImg.Visibility = 'Collapsed'
+        } else {
+            if ($slipImg.Visibility -ne 'Visible') { $slipImg.Visibility = 'Visible' }
+            if ($script:toyReturnUntil -gt 0 -and $t -lt $script:toyReturnUntil) {
+                $retProgress = [math]::Min(1.0, [math]::Max(0.0, ($t - $script:toyReturnStart) / [double]([math]::Max(1, ($script:toyReturnUntil - $script:toyReturnStart)))))
+                $startL = 92.0
+                $startT = 124.0
+                $curL = $startL + (($script:slipHomeL - $startL) * $retProgress)
+                $curT = $startT + (($script:slipHomeT - $startT) * $retProgress)
+                $slipImg.Margin = New-Object System.Windows.Thickness($curL, $curT, 0, 0)
+            } elseif ($t -ge $script:slipperUntil -and -not (Slip-NearHome)) {
+                $slipImg.Margin = New-Object System.Windows.Thickness($script:slipHomeL, $script:slipHomeT, 0, 0)
+            }
+        }
+    }
+    if ($script:toyCarryUntil -gt 0 -and $t -ge $script:toyCarryUntil) {
+        $script:toyCarryUntil = 0
+        $script:toyReturnStart = $t
+        $script:toyReturnUntil = $t + 68
+        $slipImg.Visibility = 'Visible'
+    }
+    if ($script:toyReturnUntil -gt 0 -and $t -ge $script:toyReturnUntil) {
+        $script:toyReturnUntil = 0
+        $slipImg.Margin = New-Object System.Windows.Thickness($script:slipHomeL, $script:slipHomeT, 0, 0)
+    }
+    if ($script:toyMissUntil -gt 0 -and $t -ge $script:toyMissUntil) {
+        $script:toyMissUntil = 0
+        $slipImg.Margin = New-Object System.Windows.Thickness($script:slipHomeL, $script:slipHomeT, 0, 0)
+    }
+
+    # ---- animation selection priority ----
+    $animName = switch ($script:state) {
         'thinking' { 'think' }
-        'editing'  { 'look' }
-        'running'  { 'think' }
-        'testing'  { 'think' }
+        'approval' { 'worry' }
+        'blocked'  { 'worry' }
+        'tooling'  { 'think' }
+        'editing'  { 'edit' }
+        'running'  { 'run' }
+        'testing'  { 'test' }
         'done'     { 'happy' }
         'error'    { 'worry' }
         default    { 'idle' }
     }
-    # blink / look-around only while idle or thinking (keep worry/edit poses stable)
-    if (($script:state -eq 'idle' -or $script:state -eq 'thinking') -and -not $script:reachSlip) {
-        if ($blinking)    { $frame = 'blink' }
-        elseif ($looking) { $frame = 'look' }
+    if (($script:state -eq 'idle' -or $script:state -eq 'thinking') -and -not $script:reachSlip -and -not $script:sleepStage -and -not $script:reactionName) {
+        if ($blinking) { $animName = 'blink' }
+        elseif ($looking) { $animName = 'look' }
     }
-    if ($script:walking) {
-        # hard-cut playback of the 11-frame bound cycle (no crossfade -> no ghosting)
-        $idx = ([int][math]::Floor($t / $script:stepTicks)) % $script:walkCount + 1
-        $wf  = "walk$idx"
-        if ($wf -ne $script:curFrame) { $petLow.Source = $images[$wf]; $script:curFrame = $wf }
-        if ($petHigh.Opacity -ne 0.0) { $petHigh.Opacity = 0.0 }
-    }
-    else {
-        if ($t -lt $script:reactUntil) { $frame = 'happy' }
-        elseif ($t -lt $script:stretchUntil) { $frame = 'happy' }
-        elseif ($script:reachSlip) {
-            if ($script:reachUseSeq) {
-                $ri = ([int][math]::Floor($t / $script:reachStepTicks)) % $script:reachCount + 1
-                $rf = "reach$ri"
-                if ($rf -ne $script:curFrame) { $petLow.Source = $images[$rf]; $script:curFrame = $rf }
-                $frame = $rf
-            } else {
-                $frame = 'look'
-            }
+    if ($script:walking) { $animName = 'walk' }
+    elseif ($script:petDragging) { $animName = 'drag' }
+    elseif ($script:sleepStage) {
+        switch ($script:sleepStage) {
+            'yawn' { $animName = 'yawn' }
+            'doze' { $animName = 'doze' }
+            'sleep' { $animName = 'sleep' }
+            default { $animName = 'wake' }
         }
-        elseif ($script:state -eq 'idle' -and $t -lt $script:slipperUntil) { $frame = 'hold' }
-        if ($frame -ne $script:curFrame) { $petLow.Source = $images[$frame]; $script:curFrame = $frame }
-        if ($petHigh.Opacity -ne 0.0) { $petHigh.Opacity = 0.0 }
     }
+    elseif ($script:toyMissUntil -gt 0 -and $t -lt $script:toyMissUntil) { $animName = 'toymiss' }
+    elseif ($script:reactionName) { $animName = $script:reactionName }
+    elseif ($t -lt $script:catchUntil) { $animName = 'catch' }
+    elseif ($script:toyCarryUntil -gt 0 -and $t -lt $script:toyCarryUntil) { $animName = 'toycarry' }
+    elseif ($t -lt $script:stretchUntil) { $animName = 'happy' }
+    elseif ($script:reachSlip) { $animName = 'reach' }
+    elseif ($script:state -eq 'idle' -and $t -lt $script:slipperUntil) { $animName = 'hold' }
+    Show-Animation $animName $t
 
     # ---- pomodoro / idle-stretch reminders (wall-clock; only fire when calm) ----
     if ($t % 30 -eq 0) {
         $nowSec = [System.DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        $calm   = ($script:state -eq 'idle' -and -not $script:walking -and -not $script:askActive -and -not $script:slipDragging -and $t -ge $script:reactUntil)
+        $calm   = ($script:state -eq 'idle' -and -not $script:walking -and -not $script:askActive -and -not $script:slipDragging -and -not $script:reactionName -and -not $script:sleepStage)
         if ($script:pomoActive -and $nowSec -ge $script:pomoEndSec) {
             if ($calm) { $script:pomoActive = $false; Fire-Reminder 'pomo' }
             else { $script:pomoEndSec = $nowSec + 60 }   # wait for a calm moment
@@ -606,7 +942,7 @@ $timer.Add_Tick({
     }
 
     # walk across the screen (random in idle, or via menu)
-    if (-not $script:walking -and $script:state -eq 'idle' -and -not $script:slipDragging -and (Slip-NearHome) -and $t -ge $script:reactUntil -and $t -ge $script:slipperUntil -and $t -ge $script:nextWalk -and -not $script:remindKind) {
+    if (-not $script:walking -and $script:state -eq 'idle' -and -not $script:slipDragging -and -not $script:sleepStage -and (Slip-NearHome) -and -not $script:reactionName -and $t -ge $script:slipperUntil -and $t -ge $script:nextWalk -and -not $script:remindKind) {
         Start-Walk; $script:nextWalk = $t + (Get-Random -Minimum 5600 -Maximum 10400)
     }
 
@@ -636,13 +972,55 @@ $timer.Add_Tick({
         $reachBob = -$script:reachAmt
         $reachWx  = [math]::Sin($t * 0.21) * (1.2 + $script:reachAmt * 0.05)
     }
-    $petTrans.Y = $bob + $hop + $reachBob
+    if (Is-CalmIdle) {
+        $wx = $window.Left + ($window.Width * 0.5)
+        $wy = $window.Top + ($window.Height * 0.38)
+        $dxMouse = ($script:lastMouseScreenX - $wx) / [double][math]::Max(40.0, ($window.Width * 0.5))
+        $dyMouse = ($script:lastMouseScreenY - $wy) / [double][math]::Max(40.0, ($window.Height * 0.5))
+        $script:eyeLeanX = [math]::Max(-1.0, [math]::Min(1.0, $dxMouse))
+        $script:eyeLeanY = [math]::Max(-1.0, [math]::Min(1.0, $dyMouse))
+    } else {
+        $script:eyeLeanX = $script:eyeLeanX * 0.85
+        $script:eyeLeanY = $script:eyeLeanY * 0.85
+    }
+    $script:bodyLeanX = $script:eyeLeanX * 4.2
+    $script:bodyLeanY = $script:eyeLeanY * 1.4
+    if ($script:sleepStage -eq 'sleep') {
+        $script:bodyLeanX = 0.0
+        $script:bodyLeanY = 3.5
+    }
+    $petTrans.Y = $bob + $hop + $reachBob + $script:bodyLeanY
     $sway = 0.0
     if (Is-Busy $script:state) { $sway = [math]::Sin($t * 0.1125) * 2.5 }
-    $petTrans.X = $sway + $reachWx
+    $petTrans.X = $sway + $reachWx + $script:bodyLeanX
+    $animPulse = [math]::Sin($t * 0.18)
+    $animPulseSlow = [math]::Sin($t * 0.08)
+    if ($script:curAnimName -eq 'pethappy') {
+        $petTrans.Y += -[math]::Abs([math]::Sin($t * 0.22)) * 5.0
+        $petTrans.X += $animPulse * 1.2
+    } elseif ($script:curAnimName -eq 'petannoyed') {
+        $petTrans.X += $animPulse * 3.0
+        $petTrans.Y += -[math]::Abs([math]::Sin($t * 0.19)) * 1.5
+    } elseif ($script:curAnimName -eq 'drag') {
+        $petTrans.X += $animPulse * 2.5
+        $petTrans.Y += [math]::Abs([math]::Sin($t * 0.11)) * 2.0
+    } elseif ($script:curAnimName -eq 'toycarry') {
+        $petTrans.X += $animPulse * 1.4
+        $petTrans.Y += -[math]::Abs([math]::Sin($t * 0.15)) * 2.2
+    } elseif ($script:curAnimName -eq 'toymiss') {
+        $petTrans.Y += [math]::Abs([math]::Sin($t * 0.16)) * 1.8
+    } elseif ($script:curAnimName -eq 'wake') {
+        $petTrans.Y += -[math]::Abs([math]::Sin($t * 0.28)) * 6.0
+    }
     if ($script:walking) {
         $petScale.ScaleY = 1.0 + $walkArc * 0.05          # stretch tall mid-air
         $petScale.ScaleX = $script:facing * (1.0 - $walkArc * 0.035)
+    } elseif ($script:petDragging) {
+        $petScale.ScaleY = 1.04 + $breathe * 0.01
+        $petScale.ScaleX = $script:facing * 0.98
+    } elseif ($script:sleepStage -eq 'sleep') {
+        $petScale.ScaleY = 0.96 + $breathe * 0.01
+        $petScale.ScaleX = $script:facing * 1.04
     } elseif ($t -lt $script:stretchUntil) {
         $sp  = 1.0 - (($script:stretchUntil - $t) / 300.0)               # 0..1 progress
         $env = [math]::Sin([math]::Max(0.0, [math]::Min(1.0, $sp)) * [math]::PI)  # 0..1..0
@@ -656,9 +1034,28 @@ $timer.Add_Tick({
         $petScale.ScaleY = 1.0 + $breathe * 0.02
         $petScale.ScaleX = $script:facing * (1.0 - $breathe * 0.015)
     }
+    if ($script:curAnimName -eq 'pethappy') {
+        $petScale.ScaleY += 0.04 * [math]::Abs([math]::Sin($t * 0.21))
+        $petScale.ScaleX += $script:facing * (-0.03 * [math]::Abs([math]::Sin($t * 0.21)))
+    } elseif ($script:curAnimName -eq 'petannoyed') {
+        $petScale.ScaleX += $script:facing * (0.03 * $animPulse)
+        $petScale.ScaleY += 0.015 * [math]::Abs($animPulse)
+    } elseif ($script:curAnimName -eq 'drag') {
+        $petScale.ScaleY += 0.02 * [math]::Abs($animPulseSlow)
+        $petScale.ScaleX += $script:facing * (0.02 * $animPulse)
+    } elseif ($script:curAnimName -eq 'sleep') {
+        $petScale.ScaleY += 0.02 * $animPulseSlow
+        $petScale.ScaleX += $script:facing * (0.025 * -$animPulseSlow)
+    } elseif ($script:curAnimName -eq 'wake') {
+        $petScale.ScaleY += 0.06 * [math]::Abs([math]::Sin($t * 0.26))
+        $petScale.ScaleX += $script:facing * (-0.04 * [math]::Abs([math]::Sin($t * 0.26)))
+    } elseif ($script:curAnimName -eq 'toycarry') {
+        $petScale.ScaleY += 0.02 * [math]::Abs($animPulse)
+        $petScale.ScaleX += $script:facing * (-0.015 * [math]::Abs($animPulse))
+    }
 
     # glow pulse
-    if ($script:state -eq 'idle') { $glow.Opacity = 0.16 + 0.06 * [math]::Sin($t * 0.035) }
+    if ($script:state -eq 'idle') { $glow.Opacity = 0.16 + 0.06 * [math]::Sin($t * 0.035) + ([math]::Abs($script:eyeLeanX) * 0.04) }
     else { $glow.Opacity = 0.30 + 0.10 * [math]::Sin($t * 0.075) }
 
     # bubble pop-in (scale + fade with slight overshoot) and dots
@@ -740,12 +1137,25 @@ $slipImg.Add_MouseLeftButtonUp({
     $hx = 102.0; $hy = 108.0
     $dx = $cx - $hx; $ddy = $cy - $hy
     $caught = (($dx * $dx + $ddy * $ddy) -lt 1760)
+    $nearMiss = ((($dx * $dx + $ddy * $ddy) -ge 1760) -and (($dx * $dx + $ddy * $ddy) -lt 4200))
     $script:slipDragging = $false
     try { $slipImg.ReleaseMouseCapture() } catch {}
     if ($caught) {
-        Trigger-React
-        $script:slipperUntil = $script:tick + 220
-        $slipImg.Margin = New-Object System.Windows.Thickness($script:slipHomeL, $script:slipHomeT, 0, 0)
+        Start-Reaction 'pethappy' 64 'toy'
+        if ($script:catchCount -gt 0) {
+            $script:catchStart = $script:tick
+            $script:catchUntil = $script:tick + ($script:catchStepTicks * $script:catchCount)
+        }
+        $script:toyCarryStart = $script:tick
+        $script:toyCarryUntil = $script:tick + 160
+        $script:toyReturnUntil = 0
+        $script:slipperUntil = 0
+    } elseif ($nearMiss) {
+        $script:toyMissStart = $script:tick
+        $script:toyMissUntil = $script:tick + 95
+        Start-Reaction 'toymiss' 88 'toy'
+    } else {
+        $script:slipperUntil = $script:tick + 20
     }
 })
 $slipImg.Add_LostMouseCapture({
@@ -754,10 +1164,23 @@ $slipImg.Add_LostMouseCapture({
 
 # ---- Click = bark, drag = move ----
 $window.Add_MouseLeftButtonDown({
+    param($s, $e)
+    $pt = $e.GetPosition($window)
+    $zone = Get-HitZone $pt
     $sx = $window.Left; $sy = $window.Top
+    $script:petDragging = $true
+    $script:petDragStartTick = $script:tick
+    if ($script:sleepStage) { Wake-FromSleep }
     try { $window.DragMove() } catch {}
+    $script:petDragging = $false
     $moved = [math]::Abs($window.Left - $sx) + [math]::Abs($window.Top - $sy)
-    if ($moved -lt 4) { Trigger-React } else { Save-Pos }
+    if ($moved -lt 4) {
+        Trigger-React $zone
+    } else {
+        $script:dragReleaseUntil = $script:tick + 36
+        Start-Reaction 'drag' 48 'drag'
+        Save-Pos
+    }
 })
 
 # ---- Right-click menu ----
@@ -801,6 +1224,18 @@ $miSed.Add_Click({
     Refresh-SedHeader
 })
 
+$miSlipWinter = New-Object System.Windows.Controls.MenuItem
+$miSlipSummer = New-Object System.Windows.Controls.MenuItem
+function Refresh-SlipperHeader {
+    $wMark = $(if ($script:slipperTheme -eq 'winter') { [char]0x25CF } else { [char]0x25CB })
+    $sMark = $(if ($script:slipperTheme -eq 'summer') { [char]0x25CF } else { [char]0x25CB })
+    $miSlipWinter.Header = (-join ($wMark, ' Slipper: ', $script:slipperThemes['winter'].Label))
+    $miSlipSummer.Header = (-join ($sMark, ' Slipper: ', $script:slipperThemes['summer'].Label))
+}
+Refresh-SlipperHeader
+$miSlipWinter.Add_Click({ Apply-SlipperTheme 'winter' $true; Refresh-SlipperHeader })
+$miSlipSummer.Add_Click({ Apply-SlipperTheme 'summer' $true; Refresh-SlipperHeader })
+
 $miApprove = New-Object System.Windows.Controls.MenuItem
 function Refresh-ApproveHeader {
     $on   = Test-Path $onFile
@@ -829,12 +1264,12 @@ $cm.Items.Add($miWalk)  | Out-Null
 $cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $cm.Items.Add($miPomo)  | Out-Null
 $cm.Items.Add($miSed)   | Out-Null
-$cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
-$cm.Items.Add($miApprove) | Out-Null
+$cm.Items.Add($miSlipWinter) | Out-Null
+$cm.Items.Add($miSlipSummer) | Out-Null
 $cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $cm.Items.Add($miReset) | Out-Null
 $cm.Items.Add($miExit)  | Out-Null
-$cm.Add_Opened({ Refresh-PomoHeader; Refresh-SedHeader; Refresh-ApproveHeader })
+$cm.Add_Opened({ Refresh-PomoHeader; Refresh-SedHeader; Refresh-SlipperHeader })
 $window.ContextMenu = $cm
 
 # ---- Run ----

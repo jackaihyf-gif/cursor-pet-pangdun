@@ -1,7 +1,7 @@
 $files = @(
-    (Join-Path $PSScriptRoot 'pet.ps1'),
-    (Join-Path $PSScriptRoot 'hooks\cursor-pet-approve.ps1'),
-    (Join-Path $PSScriptRoot 'hooks\cursor-pet-status.ps1')
+    'C:\Users\18620\.cursor\cursor-pet\pet.ps1',
+    'C:\Users\18620\.cursor\hooks\cursor-pet-approve.ps1',
+    'C:\Users\18620\.cursor\hooks\cursor-pet-status.ps1'
 )
 foreach ($f in $files) {
     $errs = $null

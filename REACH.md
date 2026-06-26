@@ -1,49 +1,54 @@
-# Reach animation (slipper) — art brief
+# Slipper Interaction Assets
 
-## 中文摘要
+Codex Desktop Pet keeps the slipper as a separate draggable image layer. The
+dog body frames only show Pangdun's reaction; they should not draw the loose
+slipper unless the frame is a theme-specific `hold` image.
 
-- **3 张**：`pangdun_reach1` → `pangdun_reach2` → `pangdun_reach3` 硬切循环。
-- **动作**：双前爪上举去够；**肉垫/掌心朝向观众**；图里不要画拖鞋、不要叼鞋（叼鞋仍用 `hold`）。
-- **触发**：拖鞋在窗口里 **明显举高**（`Margin.Top < 148`，在 `pet.ps1` 搜 `reachYThresh` 可调）。
-- **流程**：`assets/reach1_raw.png` … `reach3_raw.png` → 运行 `_normreach.ps1` → 重启胖墩。缺图时够拖鞋阶段会退回 `look`。
+## Current Themes
 
-## Goal
+- `winter`: `pangdun_slipper.png` plus `pangdun_hold.png`.
+- `summer`: `pangdun_slipper_summer.png` plus `pangdun_hold_summer.png`.
 
-Three hard-cut frames `pangdun_reach1.png` … `pangdun_reach3.png` (820×1080, same style as `pangdun.png`): the dog **raises both forepaws upward** toward the draggable slipper, **palms/paw pads visible** (tilted toward the camera), in a short **wind-up → full reach → hold or slight overshoot** rhythm.
+The active theme is stored in:
 
-## When it plays in the app
+```text
+%USERPROFILE%\.codex-pet\slipper_theme.txt
+```
 
-- Only when the slipper is **clearly lifted high** inside the pet window: `Margin.Top < 148` (see `$script:reachYThresh` in `pet.ps1`; raise the number if you want a lower bar, lower the number if you want an earlier reaction).
-- Cycles **reach1 → reach2 → reach3 → reach1** at ~7 timer ticks per frame (~8.5 changes/sec at 17 ms tick).
+Use the pet's right-click `Slipper style` menu to switch themes.
 
-## Frame breakdown (suggested)
+## Reach Frames
 
-1. **reach1** — Slight crouch / weight shift; paws leaving the ground or just lifting; eyes already tracking up.
-2. **reach2** — Main pose: both paws up, **pads facing the viewer**, elbows bent; head tilted up toward the slipper zone (upper-right of the 204×250 window is typical).
-3. **reach3** — Same idea as reach2 with a small change: paws a bit higher or wider, or a tiny lean, so the loop does not look like a 2-frame flip-flop.
+`pangdun_reach1.png`, `pangdun_reach2.png`, and `pangdun_reach3.png` are shared
+by all slipper themes.
 
-Do **not** draw the slipper into these frames (it stays a separate UI layer). Do **not** show the slipper in the mouth here; the existing `hold` frame handles “got it”.
+- Size: `820x1080`.
+- Background: transparent.
+- Action: wind-up, main reach, full reach.
+- Important: do not draw the slipper in these frames.
+- Trigger: the loose slipper is lifted high enough in the pet window
+  (`Margin.Top < 148` in `pet.ps1`).
 
-## Style locks
+If a reach frame is missing, the pet falls back to the `look` frame while still
+tracking the lifted slipper.
 
-- Match `pangdun.png`: white Westie, line weight, eye style, ear shape.
-- Transparent background on delivery (or near-white for auto-key in `_normreach.ps1`).
-- **Foot baseline** must match idle after normalization (use `_normreach.ps1`).
+## Catch Frames
 
-## Pipeline
+`pangdun_catch1.png` and `pangdun_catch2.png` are optional shared bridge frames.
+They play after the user releases the slipper inside the catch zone and before
+the theme-specific `hold` frame.
 
-1. Export AI or hand art as `assets/reach1_raw.png`, `reach2_raw.png`, `reach3_raw.png` (any reasonable resolution).
-2. Run:
+If catch frames are missing, the pet skips the bridge and keeps the older
+happy-to-hold behavior.
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.cursor\cursor-pet\_normreach.ps1"
-   ```
+## Adding Another Theme
 
-3. Confirm outputs under `%USERPROFILE%\.cursor\cursor-pet\`: `pangdun_reach1.png` … `pangdun_reach3.png`.
-4. Restart the pet.
+Add a loose slipper PNG and a matching hold PNG, then add a theme entry in
+`pet.ps1` with these fields:
 
-If any `pangdun_reachN.png` is missing, the pet **falls back to the old `look` frame** while reaching (still reacts to height).
+```powershell
+name = @{ Label = 'Menu label'; Slipper = 'loose.png'; Hold = 'hold.png' }
+```
 
-## Optional reference
-
-You can keep a single photo (e.g. puppy standing on hind legs) in `assets/reach_ref_photo.png` as a **pose hint only**; final art should still match the chibi `pangdun` model, not the photo literally.
+The reach and catch frames can stay shared unless the new theme needs a special
+pose.

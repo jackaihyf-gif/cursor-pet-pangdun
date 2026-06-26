@@ -1,9 +1,9 @@
 # Normalize reach1/2/3 raw PNGs to align with idle (pangdun.png): 820x1080, same foot baseline.
-# Place source files in ./assets/: reach1_raw.png, reach2_raw.png, reach3_raw.png
-# Output: ./pangdun_reach1.png .. reach3.png
+# Place source files in assets/: reach1_raw.png, reach2_raw.png, reach3_raw.png
+# Output: %USERPROFILE%\.cursor\cursor-pet\pangdun_reach1.png .. reach3.png
 Add-Type -AssemblyName System.Drawing
-$petDir = $PSScriptRoot
-$assets = Join-Path $PSScriptRoot 'assets'
+$petDir = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
+$assets = 'C:\Users\18620\.cursor\projects\d-Cursor-projects\assets'
 
 $code = @'
 using System;

@@ -5,5 +5,5 @@ Get-CimInstance Win32_Process |
 Start-Sleep -Milliseconds 500
 $dir = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
 Remove-Item (Join-Path $dir 'approve_req.txt'),(Join-Path $dir 'approve_resp.txt') -ErrorAction SilentlyContinue
-Start-Process wscript.exe (Join-Path $dir 'start-pet.vbs')
+Start-Process wscript.exe 'C:\Users\18620\.cursor\cursor-pet\start-pet.vbs'
 'RESTARTED'

@@ -2,8 +2,8 @@
 #  - pangdun_hold.png : dog holding slipper, dog scaled+placed to match idle dog
 #  - pangdun_walk1/2.png : side-view walk pair, common scale + shared feet baseline
 Add-Type -AssemblyName System.Drawing
-$petDir = $PSScriptRoot
-$assets = Join-Path $PSScriptRoot 'assets'
+$petDir = Join-Path $env:USERPROFILE '.cursor\cursor-pet'
+$assets = 'C:\Users\18620\.cursor\projects\d-Cursor-projects\assets'
 
 $code = @'
 using System;

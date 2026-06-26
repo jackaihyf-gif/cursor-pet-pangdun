@@ -1,8 +1,8 @@
 # Remove white background (flood-fill from borders, stopped by the dark cartoon
 # outline), crop to content, scale, save as pangdun_slipper.png
 Add-Type -AssemblyName System.Drawing
-$src = Join-Path $PSScriptRoot 'assets\slipper_raw.png'
-$dst = Join-Path $PSScriptRoot 'pangdun_slipper.png'
+$src = 'C:\Users\18620\.cursor\projects\d-Cursor-projects\assets\slipper_raw.png'
+$dst = Join-Path $env:USERPROFILE '.cursor\cursor-pet\pangdun_slipper.png'
 
 $code = @'
 using System;
